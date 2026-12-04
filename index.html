@@ -34,6 +34,7 @@
   .msg{border-radius:12px;padding:12px 14px;font-size:15px;margin-top:14px;display:none}
   .msg.err{background:var(--err-bg);color:var(--err);display:block}
   .msg.warn{background:var(--warn-bg);color:var(--warn);display:block}
+  .msg.ok{background:var(--ok-bg);color:var(--ok);display:block}
   .hidden{display:none!important}
   .viewer{position:relative;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:1/1}
   .viewer video{width:100%;height:100%;object-fit:cover;display:block}
@@ -62,6 +63,17 @@
   .hist span:last-child{color:var(--muted);white-space:nowrap}
   .demo{font-size:12px;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:12px;padding:10px 12px;margin-bottom:14px}
   .demo button{border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:5px 8px;margin:4px 4px 0 0;font-size:12px}
+  .cart-line{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+  .cart-line:first-child{border-top:0}
+  .cart-line .des{flex:1;min-width:0;cursor:pointer}
+  .cart-line .des span:after{content:" · toucher pour modifier";color:var(--accent)}
+  .cart-line .des b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis}
+  .cart-line .des span{font-size:12px;color:var(--muted)}
+  .cart-line .q{display:flex;align-items:center;gap:6px}
+  .cart-line .q button{width:36px;height:36px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:20px;color:var(--ink)}
+  .cart-line .q b{min-width:28px;text-align:center}
+  .cart-line .del{width:36px;height:36px;border-radius:10px;border:0;background:var(--err-bg);color:var(--err);font-size:18px}
+  .cart-count{background:var(--accent);color:#fff;border-radius:999px;padding:1px 9px;font-size:13px;margin-left:6px;vertical-align:middle}
   .spin{width:18px;height:18px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:s .8s linear infinite}
   @keyframes s{to{transform:rotate(360deg)}}
 </style>
@@ -111,6 +123,18 @@
       </form>
       <div class="msg" id="mScan"></div>
     </div>
+    <div class="card hidden" id="cartCard">
+      <h2>Panier <span class="cart-count" id="cartCount">0</span></h2>
+      <div id="cart"></div>
+      <label for="inChantier">Chantier (n°)</label>
+      <input id="inChantier" list="dlChantiers" autocomplete="off" placeholder="Ex. 3241">
+      <datalist id="dlChantiers"></datalist>
+      <label for="inPole">Pôle</label>
+      <select id="inPole"><option value="">—</option></select>
+      <button class="btn primary" id="btnValider">Valider le panier</button>
+      <button class="btn ghost" id="btnVider">Vider le panier</button>
+      <div class="msg" id="mCart"></div>
+    </div>
     <div class="card hidden" id="histCard">
       <h2>Mes sorties du jour</h2>
       <div class="hist" id="hist"></div>
@@ -128,12 +152,8 @@
       <input id="inQty" type="number" inputmode="decimal" min="0" step="any" value="1">
       <button type="button" id="qPlus">+</button>
     </div>
-    <label for="inChantier">Chantier (n°)</label>
-    <input id="inChantier" list="dlChantiers" autocomplete="off" placeholder="Ex. 3241">
-    <datalist id="dlChantiers"></datalist>
-    <label for="inPole">Pôle</label>
-    <select id="inPole"><option value="">—</option></select>
-    <button class="btn primary" id="btnValider">Retirer du stock</button>
+    <button class="btn primary" id="btnAjouter">Ajouter au panier</button>
+    <button class="btn secondary hidden" id="btnRetirer" style="color:var(--err)">Retirer du panier</button>
     <button class="btn ghost" id="btnAnnuler">Annuler</button>
     <div class="msg" id="mArticle"></div>
   </section>
@@ -144,7 +164,7 @@
     <div class="big" id="dBig"></div>
     <div class="rest" id="dRest"></div>
     <div class="msg" id="dWarn"></div>
-    <button class="btn primary" id="btnNext">Scanner un autre article</button>
+    <button class="btn primary" id="btnNext">Nouveau panier</button>
   </section>
 </main>
 
@@ -265,6 +285,7 @@ function enter(nom) {
   $('whoName').textContent = nom;
   $('who').classList.remove('hidden');
   chargerHistorique();
+  chargerPanier();
   goScan();
   call('contexte', token).then(c => {
     $('dlChantiers').innerHTML = '';
@@ -306,7 +327,7 @@ function renderHist() {
 
 /* ---------- Scan ---------- */
 function goScan() {
-  article = null;
+  article = null; editIdx = -1;
   msg($('mScan'), '');
   $('inManual').value = '';
   show('vScan');
@@ -425,44 +446,127 @@ async function onCode(code) {
 }
 
 /* ---------- Article ---------- */
-function openArticle() {
+let editIdx = -1; /* >= 0 : on modifie une ligne du panier */
+function openArticle(idx) {
+  editIdx = typeof idx === 'number' ? idx : -1;
   $('aRef').textContent = [article.id, article.reference].filter(Boolean).join(' · ');
   $('aName').textContent = article.designation || article.reference;
-  $('aInfo').textContent = article.famille || 'Article';
+  $('aInfo').textContent = editIdx >= 0 ? 'Dans le panier' : (article.famille || 'Article');
   $('aUnite').textContent = article.unite ? '(' + article.unite.toLowerCase() + ')' : '';
-  $('inQty').value = 1;
+  $('inQty').value = editIdx >= 0 ? panier[editIdx].q : 1;
+  $('btnRetirer').classList.toggle('hidden', editIdx < 0);
   msg($('mArticle'), '');
-  $('btnValider').disabled = false;
   majBouton();
   show('vArticle');
 }
 function qty() { const n = Number(String($('inQty').value).replace(',', '.')); return n > 0 ? n : 1; }
-function majBouton() { $('btnValider').textContent = 'Retirer ' + qty() + ' du stock'; }
+function majBouton() { $('btnAjouter').textContent = editIdx >= 0 ? 'Mettre la quantité à ' + qty() : 'Ajouter ' + qty() + ' au panier'; }
 $('qMinus').addEventListener('click', () => { $('inQty').value = Math.max(1, Math.ceil(qty()) - 1); majBouton(); });
 $('qPlus').addEventListener('click', () => { $('inQty').value = Math.floor(qty()) + 1; majBouton(); });
 $('inQty').addEventListener('input', majBouton);
 $('inQty').addEventListener('focus', e => e.target.select());
 $('btnAnnuler').addEventListener('click', goScan);
 
-$('btnValider').addEventListener('click', async () => {
-  msg($('mArticle'), '');
+/* ---------- Panier (gardé sur le téléphone jusqu'à validation) ---------- */
+let panier = [];
+function clePanier() { return 'depot_panier_' + (store.get('depot_id') || ''); }
+function chargerPanier() {
+  try { panier = JSON.parse(store.get(clePanier()) || '[]'); } catch (e) { panier = []; }
+  renderPanier();
+}
+function sauverPanier() { store.set(clePanier(), JSON.stringify(panier)); renderPanier(); }
+function renderPanier() {
+  $('cartCard').classList.toggle('hidden', panier.length === 0);
+  $('cartCount').textContent = panier.length;
+  $('btnValider').textContent = 'Valider le panier (' + panier.length + ' article' + (panier.length > 1 ? 's' : '') + ')';
+  $('cart').innerHTML = '';
+  panier.forEach((l, i) => {
+    const row = document.createElement('div'); row.className = 'cart-line';
+    const des = document.createElement('div'); des.className = 'des';
+    const b = document.createElement('b'); b.textContent = l.designation || l.reference;
+    const s = document.createElement('span'); s.textContent = [l.reference, l.unite].filter(Boolean).join(' · ');
+    des.append(b, s);
+    const q = document.createElement('div'); q.className = 'q';
+    const m = document.createElement('button'); m.type = 'button'; m.textContent = '−';
+    m.onclick = () => { if (l.q > 1) { l.q = Math.ceil(l.q) - 1; sauverPanier(); } };
+    const n = document.createElement('b'); n.textContent = l.q;
+    const p = document.createElement('button'); p.type = 'button'; p.textContent = '+';
+    p.onclick = () => { l.q = Math.floor(l.q) + 1; sauverPanier(); };
+    q.append(m, n, p);
+    const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = '✕';
+    del.title = 'Retirer du panier';
+    del.onclick = () => { panier.splice(i, 1); sauverPanier(); };
+    des.onclick = () => { article = l; openArticle(i); }; /* toucher l'article : modifier ou retirer */
+    row.append(des, q, del);
+    $('cart').append(row);
+  });
+}
+
+$('btnAjouter').addEventListener('click', () => {
   const q = qty();
+  if (editIdx >= 0) {
+    panier[editIdx].q = q; editIdx = -1;
+    sauverPanier(); goScan();
+    msg($('mScan'), 'Quantité modifiée.', 'ok');
+    return;
+  }
+  const deja = panier.find(l => l.id === article.id);
+  if (deja) deja.q += q;
+  else panier.push({ code: article.code, id: article.id, reference: article.reference, designation: article.designation, unite: article.unite, q: q });
+  sauverPanier();
+  const nom = article.designation || article.reference;
+  goScan();
+  msg($('mScan'), q + ' × ' + nom + ' ajouté au panier.', 'ok');
+});
+
+$('btnRetirer').addEventListener('click', () => {
+  if (editIdx < 0) return;
+  const nom = panier[editIdx].designation || panier[editIdx].reference;
+  panier.splice(editIdx, 1); editIdx = -1;
+  sauverPanier(); goScan();
+  msg($('mScan'), nom + ' retiré du panier.', 'ok');
+});
+
+$('btnVider').addEventListener('click', () => {
+  if (!confirm('Vider le panier ?')) return;
+  panier = []; sauverPanier(); msg($('mCart'), '');
+});
+
+$('btnValider').addEventListener('click', async () => {
+  msg($('mCart'), '');
+  const chantier = $('inChantier').value.trim(), pole = $('inPole').value;
+  if (!chantier) { msg($('mCart'), 'Indique le numéro de chantier avant de valider.'); $('inChantier').focus(); return; }
+  if (!panier.length) return;
+  store.set('depot_chantier', chantier); store.set('depot_pole', pole);
   busy($('btnValider'), true);
+  const faits = [];
   try {
-    const chantier = $('inChantier').value.trim(), pole = $('inPole').value;
-    store.set('depot_chantier', chantier); store.set('depot_pole', pole);
-    const r = await call('sortie', token, article.code, q, chantier, pole);
-    historique.push({ q: r.quantite, ref: r.reference, des: r.designation, t: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) });
-    store.set(cleHist(), JSON.stringify(historique));
+    while (panier.length) {
+      const l = panier[0];
+      const r = await call('sortie', token, l.code, l.q, chantier, pole);
+      faits.push(r);
+      historique.push({ q: r.quantite, ref: r.reference, des: r.designation, t: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) });
+      store.set(cleHist(), JSON.stringify(historique));
+      panier.shift();
+      sauverPanier();
+    }
     renderHist();
-    $('dBig').textContent = r.quantite + ' × ' + (r.designation || r.reference);
-    $('dRest').textContent = 'Sortie enregistrée' + (chantier ? ' pour le chantier ' + chantier : '') + '.';
+    $('dBig').textContent = faits.length + ' article' + (faits.length > 1 ? 's' : '') + ' sorti' + (faits.length > 1 ? 's' : '');
+    $('dRest').textContent = 'Sortie enregistrée pour le chantier ' + chantier + '.';
     msg($('dWarn'), '');
     show('vDone');
   } catch (e) {
-    handleErr(e, $('mArticle'));
+    renderHist();
+    busy($('btnValider'), false);
+    renderPanier();
+    if (e.message === 'SESSION_EXPIREE') { logout(true); return; }
+    const l = panier[0];
+    msg($('mCart'), (faits.length ? faits.length + ' article(s) déjà enregistré(s). ' : '') +
+      'Problème sur « ' + (l.designation || l.reference) + ' » : ' + e.message + ' Les articles restants sont toujours dans le panier.');
+    return;
   }
-  busy($('btnValider'), false, 'Retirer ' + qty() + ' du stock');
+  busy($('btnValider'), false);
+  renderPanier();
 });
 $('btnNext').addEventListener('click', goScan);
 
