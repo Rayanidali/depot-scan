@@ -60,7 +60,11 @@
   .hist{font-size:14px}
   .hist div{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
   .hist div:first-child{border-top:0}
-  .hist span:last-child{color:var(--muted);white-space:nowrap}
+  .hist div{align-items:center}
+  .hist .t{color:var(--muted);white-space:nowrap}
+  .hist .x{flex:1;min-width:0}
+  .hist .ko{text-decoration:line-through;color:var(--muted)}
+  .hist button{border:1px solid var(--err);color:var(--err);background:#fff;border-radius:8px;padding:6px 10px;font-size:13px;white-space:nowrap}
   .demo{font-size:12px;color:var(--muted);background:#fff;border:1px dashed var(--line);border-radius:12px;padding:10px 12px;margin-bottom:14px}
   .demo button{border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:5px 8px;margin:4px 4px 0 0;font-size:12px}
   .cart-line{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
@@ -76,6 +80,10 @@
   .cart-count{background:var(--accent);color:#fff;border-radius:999px;padding:1px 9px;font-size:13px;margin-left:6px;vertical-align:middle}
   .spin{width:18px;height:18px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:s .8s linear infinite}
   @keyframes s{to{transform:rotate(360deg)}}
+  textarea{width:100%;min-height:84px;font:16px/1.4 inherit;font-family:inherit;padding:12px 14px;border:1px solid var(--line);border-radius:12px;resize:vertical;color:var(--ink)}
+  textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  .hint2{font-size:12px;color:var(--muted);margin-top:6px}
+  .libre{display:inline-block;font-size:11px;font-weight:600;color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:1px 6px;margin-left:6px}
 </style>
 </head>
 <body>
@@ -121,6 +129,12 @@
         <input id="inManual" placeholder="ID, référence ou EAN" autocapitalize="characters" autocorrect="off">
         <button class="btn primary" type="submit">OK</button>
       </form>
+      <div id="iaBloc">
+        <div class="or">ou écrire / dicter ce que tu prends</div>
+        <textarea id="inIA" placeholder="Ex : 2 sacs de Sika 25 kg et une boîte de vis 6x60"></textarea>
+        <div class="hint2">Sur iPhone, touche le micro du clavier pour dicter. Ce qui n'est pas dans le catalogue part en « hors catalogue ».</div>
+        <button class="btn secondary" id="btnIA" type="button">✨ Ajouter au panier avec l'IA</button>
+      </div>
       <div class="msg" id="mScan"></div>
     </div>
     <div class="card hidden" id="cartCard">
@@ -171,7 +185,7 @@
 <script>
 /* ---------- Accès au Sheet (réel via Apps Script, simulé en aperçu) ---------- */
 /* Adresse de l'appli Apps Script (celle qui se termine par /exec) */
-const API_URL = 'https://script.google.com/macros/s/AKfycbwfKOruJCnBCMvaHVQB11NpCjEKp_cWI56OkyeeIxWq6FWciiMUbfVjUYCbmyIaSDpjjA/exec';
+const API_URL = 'https://script.google.com/macros/s/AKfycbyB9-sK40xtqR8kHeww-85okFJMaAdN6TSPYs1I4MBVtTt3YTP6UOHKn5kMQLzwOAZ3PQ/exec';
 
 const IS_GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const IS_API = !IS_GAS && /^https:\/\/script\.google\.com\/.+\/exec$/.test(API_URL.trim());
@@ -208,8 +222,17 @@ const MOCK = (() => {
       sess(t); q = Number(String(q).replace(',', '.'));
       if (!q || q <= 0) throw new Error('Quantité invalide.');
       const a = find(c);
-      return { id: a.id, reference: a.reference, designation: a.designation, quantite: q, unite: a.unite };
-    }
+      return { id: a.id, reference: a.reference, designation: a.designation, quantite: q, unite: a.unite, mouvement: 'demo' + Date.now() };
+    },
+    annulerSortie(t, m) { sess(t); if (!m) throw new Error('Sortie introuvable.'); return true; },
+    analyserIA(t, texte) {
+      sess(t);
+      const k = String(texte || '').toLowerCase();
+      const lignes = arts.filter(a => a.designation && k.indexOf(a.designation.toLowerCase().split(' ')[0]) >= 0).slice(0, 3)
+        .map(a => ({ id: a.id, code: a.id, reference: a.reference, designation: a.designation, unite: a.unite, quantite: 1 }));
+      return { lignes, hors_catalogue: lignes.length ? [] : [{ libelle: String(texte).slice(0, 60), quantite: 1, pu: 9.5 }] };
+    },
+    sortieLibre(t, lib, q, ch, pole, pu) { sess(t); return { id: 'HORS-CAT', reference: 'Hors catalogue', designation: lib, quantite: Number(q), unite: '', pu: pu, mouvement: 'demo' + Date.now() }; }
   };
 })();
 
@@ -290,9 +313,12 @@ function enter(nom) {
   call('contexte', token).then(c => {
     $('dlChantiers').innerHTML = '';
     c.chantiers.forEach(x => { const o = document.createElement('option'); o.value = x; $('dlChantiers').append(o); });
-    const sel = $('inPole'); sel.length = 1;
-    c.poles.forEach(x => { const o = document.createElement('option'); o.value = o.textContent = x; sel.append(o); });
-    sel.value = store.get('depot_pole') || '';
+    ['inPole'].forEach(idSel => {
+      const sel = $(idSel); sel.length = 1;
+      c.poles.forEach(x => { const o = document.createElement('option'); o.value = o.textContent = x; sel.append(o); });
+      sel.value = store.get('depot_pole') || '';
+    });
+    $('iaBloc').classList.toggle('hidden', c.ia === false);
   }).catch(() => {});
   $('inChantier').value = store.get('depot_chantier') || '';
 }
@@ -319,10 +345,28 @@ function renderHist() {
   $('hist').innerHTML = '';
   historique.slice().reverse().forEach(h => {
     const d = document.createElement('div');
-    const a = document.createElement('span'); a.textContent = h.q + ' × ' + (h.des || h.ref);
-    const b = document.createElement('span'); b.textContent = h.t;
-    d.append(a, b); $('hist').append(d);
+    const a = document.createElement('span'); a.className = 'x' + (h.annule ? ' ko' : '');
+    a.textContent = h.q + ' × ' + (h.des || h.ref) + (h.ch ? ' · ch. ' + h.ch : '');
+    const b = document.createElement('span'); b.className = 't'; b.textContent = h.annule ? 'annulée' : h.t;
+    d.append(a, b);
+    if (h.m && !h.annule) {
+      const x = document.createElement('button'); x.textContent = 'Annuler';
+      x.onclick = () => annulerSortie(h, x);
+      d.append(x);
+    }
+    $('hist').append(d);
   });
+}
+async function annulerSortie(h, btn) {
+  if (!confirm('Annuler la sortie de ' + h.q + ' × ' + (h.des || h.ref) + ' ? Le stock sera remis.')) return;
+  busy(btn, true);
+  try {
+    await call('annulerSortie', token, h.m);
+    h.annule = true;
+    store.set(cleHist(), JSON.stringify(historique));
+    renderHist();
+    msg($('mScan'), 'Sortie annulée : ' + h.q + ' × ' + (h.des || h.ref) + '.', 'ok');
+  } catch (e) { busy(btn, false); handleErr(e, $('mScan')); }
 }
 
 /* ---------- Scan ---------- */
@@ -449,7 +493,7 @@ async function onCode(code) {
 let editIdx = -1; /* >= 0 : on modifie une ligne du panier */
 function openArticle(idx) {
   editIdx = typeof idx === 'number' ? idx : -1;
-  $('aRef').textContent = [article.id, article.reference].filter(Boolean).join(' · ');
+  $('aRef').textContent = article.libre ? 'Hors catalogue' : [article.id, article.reference].filter(Boolean).join(' · ');
   $('aName').textContent = article.designation || article.reference;
   $('aInfo').textContent = editIdx >= 0 ? 'Dans le panier' : (article.famille || 'Article');
   $('aUnite').textContent = article.unite ? '(' + article.unite.toLowerCase() + ')' : '';
@@ -484,7 +528,10 @@ function renderPanier() {
     const row = document.createElement('div'); row.className = 'cart-line';
     const des = document.createElement('div'); des.className = 'des';
     const b = document.createElement('b'); b.textContent = l.designation || l.reference;
-    const s = document.createElement('span'); s.textContent = [l.reference, l.unite].filter(Boolean).join(' · ');
+    if (l.libre) { const t = document.createElement('span'); t.className = 'libre'; t.textContent = 'hors catalogue'; b.append(t); }
+    const s = document.createElement('span'); s.textContent = l.libre
+      ? (l.pu ? 'prix estimé ' + String(l.pu).replace('.', ',') + ' € HT/u' : 'prix à compléter au bureau')
+      : [l.reference, l.unite].filter(Boolean).join(' · ');
     des.append(b, s);
     const q = document.createElement('div'); q.className = 'q';
     const m = document.createElement('button'); m.type = 'button'; m.textContent = '−';
@@ -543,9 +590,10 @@ $('btnValider').addEventListener('click', async () => {
   try {
     while (panier.length) {
       const l = panier[0];
-      const r = await call('sortie', token, l.code, l.q, chantier, pole);
+      const r = l.libre ? await call('sortieLibre', token, l.designation, l.q, chantier, pole, l.pu || 0)
+                        : await call('sortie', token, l.code, l.q, chantier, pole);
       faits.push(r);
-      historique.push({ q: r.quantite, ref: r.reference, des: r.designation, t: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) });
+      historique.push({ q: r.quantite, ref: r.reference, des: r.designation, m: r.mouvement || null, ch: chantier, t: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) });
       store.set(cleHist(), JSON.stringify(historique));
       panier.shift();
       sauverPanier();
@@ -569,6 +617,36 @@ $('btnValider').addEventListener('click', async () => {
   renderPanier();
 });
 $('btnNext').addEventListener('click', goScan);
+
+/* ---------- Saisie libre / dictée analysée par l'IA ---------- */
+$('btnIA').addEventListener('click', async () => {
+  const texte = $('inIA').value.trim();
+  if (!texte) { msg($('mScan'), 'Écris ou dicte ce que tu prends.'); $('inIA').focus(); return; }
+  busy($('btnIA'), true);
+  msg($('mScan'), 'Analyse en cours…', 'warn');
+  try {
+    const r = await call('analyserIA', token, texte);
+    let n = 0;
+    r.lignes.forEach(a => {
+      const deja = panier.find(l => !l.libre && l.id === a.id);
+      if (deja) deja.q += a.quantite;
+      else panier.push({ code: a.code, id: a.id, reference: a.reference, designation: a.designation, unite: a.unite, q: a.quantite });
+      n++;
+    });
+    r.hors_catalogue.forEach(h => {
+      panier.push({ libre: true, id: 'LIBRE-' + Date.now() + '-' + n, code: '', reference: '', designation: h.libelle, unite: '', pu: h.pu || 0, q: h.quantite });
+      n++;
+    });
+    sauverPanier();
+    if (!n) { msg($('mScan'), 'Rien compris : reformule ou scanne l\'article.', 'warn'); }
+    else {
+      $('inIA').value = '';
+      msg($('mScan'), n + ' ligne' + (n > 1 ? 's' : '') + ' ajoutée' + (n > 1 ? 's' : '') + ' au panier' +
+        (r.hors_catalogue.length ? ' (dont ' + r.hors_catalogue.length + ' hors catalogue)' : '') + '. Vérifie avant de valider.', 'ok');
+    }
+  } catch (e) { handleErr(e, $('mScan')); }
+  busy($('btnIA'), false);
+});
 
 /* ---------- Démarrage ---------- */
 (async function init() {
